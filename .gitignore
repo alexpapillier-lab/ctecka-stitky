@@ -6,3 +6,7 @@ build/
 .DS_Store
 __pycache__/
 *.pyc
+.build-clt/
+tools/release/
+venv/
+products_cache.json
