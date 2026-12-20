@@ -22,11 +22,17 @@ fi
 file "$DYLIB" | grep -q x86_64 || { echo "CHYBA: dylib neni x86_64"; exit 1; }
 
 cd "$SRC"
-# Xcode 27+ tiše zvedá minimum na macOS 12 (i když Package.swift říká .v11) → iMac s Big Sur
-# by binárku nespustil. Cíl 11.0 se proto vynucuje pro kompilátor i linker.
-FLAGS=(-c release --arch x86_64 -Xswiftc -target -Xswiftc x86_64-apple-macosx11.0
-       -Xlinker -platform_version -Xlinker macos -Xlinker 11.0 -Xlinker "$(xcrun --show-sdk-version)")
-swift build "${FLAGS[@]}" 2>&1 | grep -E "error|Build complete" | tail -3
+# Xcode 27 / Swift 6.4 už macOS 11 neumí: cíl tiše zvedne na 12 a binárka pak na Big Sur
+# při startu spadne (SIGABRT, chybějící symboly SwiftUI – tak dopadla v7). Proto se staví
+# Command Line Tools (Swift 6.2, SDK 26.2), stejně jako fungující v6, a cíl se kontroluje.
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+FLAGS=(-c release --arch x86_64 --scratch-path "$SRC/.build-clt")
+swift --version 2>&1 | head -1
+touch Sources/CteckaStitkySW/*.swift
+TARGETS=$(swift build "${FLAGS[@]}" -v 2>&1 | tee "$WORK/v$N/build.log" | grep -oE "\-target x86_64-apple-macosx?[0-9.]+" | sort -u)
+grep -E "error:" "$WORK/v$N/build.log" && { echo "CHYBA: build selhal"; exit 1; }
+echo "cíl kompilátoru: $TARGETS"
+[ "$TARGETS" = "-target x86_64-apple-macosx11.0" ] || { echo "CHYBA: kompilátor necílí jen na macOS 11.0"; exit 1; }
 BIN=$(swift build "${FLAGS[@]}" --show-bin-path)/CteckaStitkySW
 cp "$BIN" "$OUT/CteckaStitkySW"
 cp "$DYLIB" "$OUT/"
