@@ -224,6 +224,84 @@ def handle(barcode):
         emit("error", f"Tisk selhal: {err}", kind="tisk", **extra)
 
 
+def _drzitele(port):
+    """PID procesů, které mají port otevřený (přes lsof; tty i cu varianta)."""
+    import subprocess
+    cesty = {port, port.replace("/dev/tty.", "/dev/cu."), port.replace("/dev/cu.", "/dev/tty.")}
+    pids = set()
+    for c in cesty:
+        if not os.path.exists(c):
+            continue
+        try:
+            out = subprocess.run(["/usr/sbin/lsof", "-t", c], capture_output=True, text=True, timeout=5).stdout
+            pids |= {int(x) for x in out.split() if x.isdigit()}
+        except Exception:
+            pass
+    pids.discard(os.getpid())
+    return pids
+
+
+def _prikaz(pid):
+    import subprocess
+    try:
+        return subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        return ""
+
+
+def uvolni_port(port):
+    """Ukončí staré scan_print.py, které drží port. Vrátí popis cizích držitelů."""
+    cizi = []
+    stare = []
+    for pid in _drzitele(port):
+        cmd = _prikaz(pid)
+        if "scan_print.py" in cmd:
+            stare.append(pid)
+        else:
+            cizi.append(f"{os.path.basename(cmd.split(' ')[0]) or '?'} (pid {pid})")
+    for pid in stare:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+    for _ in range(20):                       # počkej max 2 s, pak natvrdo
+        if not any(_zije(p) for p in stare):
+            break
+        time.sleep(0.1)
+    for pid in stare:
+        if _zije(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+    if stare:
+        time.sleep(0.3)
+        emit("info", f"Ukončen starý skenovací proces (pid {', '.join(map(str, stare))}), který držel čtečku")
+    return cizi
+
+
+def _zije(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def hlidej_rodice():
+    """Když appka skončí (⌘Q, pád), tenhle proces by běžel dál, držel čtečku
+    a dál tiskl. Hlídá proto rodiče a s ním skončí."""
+    import threading
+    rodic = os.getppid()
+    def smycka():
+        while True:
+            time.sleep(2)
+            if os.getppid() != rodic:
+                os._exit(0)
+    threading.Thread(target=smycka, daemon=True).start()
+
+
 def run():
     import serial
     port = find_serial_port()
@@ -234,8 +312,19 @@ def run():
     try:
         ser = serial.Serial(port, baudrate=9600, timeout=0.1)
     except Exception as e:
-        emit("error", f"Nelze otevřít port {port}: {e}")
-        sys.exit(1)
+        # Port drží jiný proces – typicky scan_print.py, který zůstal běžet po
+        # zavřené appce. Ten ukonči a zkus to znovu; cizí program jen pojmenuj.
+        if getattr(e, "errno", None) != 16 and "Errno 16" not in str(e):
+            emit("error", f"Nelze otevřít port {port}: {e}")
+            sys.exit(1)
+        cizi = uvolni_port(port)
+        try:
+            ser = serial.Serial(port, baudrate=9600, timeout=0.1)
+        except Exception as e2:
+            kdo = f" – drží ho {', '.join(cizi)}" if cizi else ""
+            emit("error", f"Čtečka je obsazená jiným programem{kdo}. Zavři ho, nebo čtečku odpoj a znovu zapoj.",
+                 kind="port")
+            sys.exit(1)
 
     emit("info", f"Připojeno: {port} – skenuj produkt")
 
@@ -281,4 +370,5 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         handle(sys.argv[1])
     else:
+        hlidej_rodice()
         run()
