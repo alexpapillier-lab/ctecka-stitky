@@ -11,6 +11,8 @@ DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$DIR/CteckaStitkySW"
 DYLIB="$DIR/libswift_Concurrency.dylib"
 VERZE_FILE="$DIR/.verze_appky"
+CHYBNA_FILE="$DIR/.verze_chybna"     # verze, která při startu spadla – znovu se nezkouší
+ERR_FILE="$DIR/.start_chyba.log"
 LOG="$DIR/aktualizace.log"
 REPO="alexpapillier-lab/ctecka-stitky"
 SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9zaW5semFnamlteXJ6anBkeGFpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE2MDUzMDcsImV4cCI6MjA5NzE4MTMwN30.aWkcUv9jpwbqQ3fSHZ_damRGwSqxC_YtH3siySoMgq4'
@@ -44,6 +46,12 @@ if [ "$REMOTE" -le "$LOCAL" ] && [ -x "$BIN" ]; then
   spust; exit $?
 fi
 
+# Tahle verze už jednou spadla → nezkoušet ji při každém spuštění znovu (čeká se na vyšší).
+if [ "$REMOTE" = "$(cat "$CHYBNA_FILE" 2>/dev/null | tr -dc '0-9')" ] && [ -x "$BIN" ]; then
+  log "v$REMOTE dřív spadla – zůstávám u v$LOCAL"
+  spust; exit $?
+fi
+
 # ── Nová verze ──────────────────────────────────────────────────────────
 log "appka v$LOCAL → v$REMOTE: stahuji"
 TMP=$(mktemp -d)
@@ -71,7 +79,7 @@ fi
 rm -rf "$TMP"
 
 # zkušební start: když spadne do 6 s, vrať předchozí verzi
-"$BIN" & APP_PID=$!
+"$BIN" 2>"$ERR_FILE" & APP_PID=$!
 sleep 6
 if kill -0 $APP_PID 2>/dev/null; then
   echo "$REMOTE" > "$VERZE_FILE"
@@ -84,9 +92,12 @@ if [ "$ST" -eq 0 ]; then
   log "appka v$REMOTE skončila hned, ale bez chyby (zavřena?) – beru jako OK"; nahlas "app-aktualizovana" "v$LOCAL→v$REMOTE"
   exit 0
 fi
-log "appka v$REMOTE spadla při startu (kód $ST) – ROLLBACK na v$LOCAL"
+# hláška z pádu (např. dyld: Symbol not found …) – bez uvozovek a nových řádků kvůli JSON
+DUVOD=$(tail -c 400 "$ERR_FILE" 2>/dev/null | tr '\n\r\t"\\' '     ' | tr -s ' ')
+echo "$REMOTE" > "$CHYBNA_FILE"
+log "appka v$REMOTE spadla při startu (kód $ST) – ROLLBACK na v$LOCAL: $DUVOD"
 [ -f "$BIN.prev" ] && cp -f "$BIN.prev" "$BIN"
 [ -f "$DYLIB.prev" ] && cp -f "$DYLIB.prev" "$DYLIB"
 chmod +x "$BIN"
-nahlas "app-ROLLBACK" "v$REMOTE spadla (kód $ST), vráceno v$LOCAL"
+nahlas "app-ROLLBACK" "v$REMOTE spadla (kód $ST), vráceno v$LOCAL. $DUVOD"
 spust; exit $?
